@@ -1,0 +1,9 @@
+{
+  "c2_host":    "__C2_HOST__",
+  "c2_port":    26720,
+  "bot_id":     "__BOT_ID__",
+  "gen_id":     "__GEN_ID__",
+  "token_hash": "__TOKEN_HASH__",
+  "scheme":     "ws",
+  "path":       "/ws"
+}

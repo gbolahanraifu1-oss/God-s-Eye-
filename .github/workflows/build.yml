@@ -1,0 +1,164 @@
+name: God's Eye — Build
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      build_target:
+        description: 'What to build'
+        required: true
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - rat-apk
+          - generator
+
+jobs:
+  build-rat-apk:
+    name: Build RAT APK
+    runs-on: ubuntu-latest
+    if: >
+      github.event_name == 'push' ||
+      inputs.build_target == 'both' ||
+      inputs.build_target == 'rat-apk'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('rat-apk/**/*.gradle*', 'rat-apk/**/gradle-wrapper.properties') }}
+          restore-keys: gradle-
+
+      - name: Setup Gradle wrapper (rat-apk)
+        working-directory: rat-apk
+        run: |
+          gradle wrapper --gradle-version 8.7 --distribution-type bin
+          chmod +x gradlew
+
+      - name: Build rat-apk release
+        working-directory: rat-apk
+        run: ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Locate APK
+        id: find_apk
+        run: |
+          APK=$(find rat-apk/app/build/outputs/apk/release -name "*.apk" | head -1)
+          echo "apk_path=$APK" >> $GITHUB_OUTPUT
+          echo "Found: $APK ($(du -sh $APK | cut -f1))"
+
+      - name: Upload rat-apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rat-apk-release-unsigned
+          path: ${{ steps.find_apk.outputs.apk_path }}
+          retention-days: 30
+
+  build-generator:
+    name: Build Generator APK
+    runs-on: ubuntu-latest
+    needs: build-rat-apk
+    if: >
+      always() && (
+        github.event_name == 'push' ||
+        inputs.build_target == 'both' ||
+        inputs.build_target == 'generator'
+      )
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-gen-${{ hashFiles('generator/**/*.gradle*', 'generator/**/gradle-wrapper.properties') }}
+          restore-keys: gradle-gen-
+
+      - name: Download rat-apk artifact (base.apk)
+        if: needs.build-rat-apk.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: rat-apk-release-unsigned
+          path: /tmp/rat-apk-out/
+
+      - name: Copy base.apk into generator assets
+        if: needs.build-rat-apk.result == 'success'
+        run: |
+          mkdir -p generator/app/src/main/assets
+          APK=$(find /tmp/rat-apk-out -name "*.apk" | head -1)
+          cp "$APK" generator/app/src/main/assets/base.apk
+          echo "Copied: $APK → generator/app/src/main/assets/base.apk"
+          echo "Size: $(du -sh generator/app/src/main/assets/base.apk | cut -f1)"
+
+      - name: Check for debug.keystore
+        run: |
+          if [ ! -f "generator/app/src/main/assets/debug.keystore" ]; then
+            echo "⚠ debug.keystore not found — generating one for CI"
+            keytool -genkeypair \
+              -keystore generator/app/src/main/assets/debug.keystore \
+              -alias androiddebugkey \
+              -keypass android \
+              -storepass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          else
+            echo "✔ debug.keystore found"
+          fi
+
+      - name: Setup Gradle wrapper (generator)
+        working-directory: generator
+        run: |
+          gradle wrapper --gradle-version 8.7 --distribution-type bin
+          chmod +x gradlew
+
+      - name: Build generator debug APK
+        working-directory: generator
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Upload generator artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: godseye-generator-debug
+          path: generator/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+
+  summary:
+    name: Build Summary
+    runs-on: ubuntu-latest
+    needs: [ build-rat-apk, build-generator ]
+    if: always()
+    steps:
+      - name: Summary
+        run: |
+          echo "## God's Eye Build Results" >> $GITHUB_STEP_SUMMARY
+          echo "| Job | Status |" >> $GITHUB_STEP_SUMMARY
+          echo "|-----|--------|" >> $GITHUB_STEP_SUMMARY
+          echo "| rat-apk | ${{ needs.build-rat-apk.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| generator | ${{ needs.build-generator.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Download artifacts from the **Actions → Artifacts** section." >> $GITHUB_STEP_SUMMARY
