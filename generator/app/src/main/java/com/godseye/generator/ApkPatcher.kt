@@ -69,7 +69,8 @@ object ApkPatcher {
 
                     val headerLen = 30 + name.toByteArray(Charsets.UTF_8).size + 4
                     val currentOffset = countingOut.count
-                    val paddingNeeded = (ALIGN - ((currentOffset + headerLen) % ALIGN)) % ALIGN
+                    // Cast to Int here to fix the ByteArray mismatch
+                    val paddingNeeded = ((ALIGN - ((currentOffset + headerLen) % ALIGN)) % ALIGN).toInt()
                     
                     if (paddingNeeded > 0) {
                         val extra = ByteArray(4 + paddingNeeded)
@@ -91,7 +92,7 @@ object ApkPatcher {
 
             if (spec.targetSizeBytes > 0L) {
                 val current = countingOut.count
-                val needed  = spec.targetSizeBytes - current - 1024L // Fixed Long math
+                val needed  = spec.targetSizeBytes - current - 1024L
                 
                 if (needed > 0L) {
                     val tempPad = File(workDir, "pad_temp.bin")
@@ -128,7 +129,7 @@ object ApkPatcher {
                 }
             }
             
-            zout.close() // Ensure ZIP central directory is written
+            zout.close()
         }
 
         return out.readBytes()
