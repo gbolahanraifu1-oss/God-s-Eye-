@@ -89,8 +89,8 @@ object ApkPatcher {
                         val chunkSize = 65536
                         val chunks    = (needed / chunkSize).toInt()
                         val remainder = (needed % chunkSize).toInt()
-                        val totalPad  = (chunks.toLong() * chunkSize + remainder).toInt()
-                            .coerceAtMost(499 * 1024 * 1024)
+                        val totalPad  = (chunks.toLong() * chunkSize + remainder)
+                            .coerceAtMost(499L * 1024L * 1024L).toInt()
 
                         val padBytes  = generatePad(totalPad.toLong())
                         padEntry.size = padBytes.size.toLong()
