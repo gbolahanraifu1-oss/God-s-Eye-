@@ -21,6 +21,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 class BuilderActivity : Activity() {
 
@@ -408,23 +411,48 @@ class BuilderActivity : Activity() {
                     val patched = ApkPatcher.patch(base, spec, cacheDir)
                     log("      ${patched.size / 1024} KB")
 
-                    // ── Size padding — write in 1 MB chunks to file ────────
+                    // ── Safe ZIP Padding ───────────────────────────────────
                     val unsigned = File(cacheDir, "unsigned_${System.currentTimeMillis()}.apk")
-                    FileOutputStream(unsigned).use { it.write(patched) }
-
-                    // ✅ FIX: Pad the APK with zeros BEFORE signing
+                    
                     if (sizeMb > 0) {
                         val targetBytes = sizeMb * 1024L * 1024L
-                        val paddingNeeded = targetBytes - unsigned.length()
-                        
+                        val currentBytes = patched.size.toLong()
+                        val paddingNeeded = targetBytes - currentBytes
+
                         if (paddingNeeded > 0) {
-                            log("      Padding: +${paddingNeeded / 1024 / 1024} MB")
-                            // Zip files ignore trailing data, so this is safe
-                            FileOutputStream(unsigned, true).use { out ->
-                                // Cast to Int is safe because max UI size is 499MB
-                                out.write(ByteArray(paddingNeeded.toInt()))
+                            log("      Padding ZIP: +${paddingNeeded / 1024 / 1024} MB")
+                            
+                            // Rewrite ZIP with a dummy padding file
+                            ZipInputStream(patched.inputStream()).use { zin ->
+                                ZipOutputStream(FileOutputStream(unsigned)).use { zout ->
+                                    
+                                    // 1. Copy original files
+                                    var entry = zin.nextEntry
+                                    while (entry != null) {
+                                        zout.putNextEntry(ZipEntry(entry.name))
+                                        zin.copyTo(zout)
+                                        zout.closeEntry()
+                                        entry = zin.nextEntry
+                                    }
+
+                                    // 2. Add dummy padding file in 1MB chunks
+                                    zout.putNextEntry(ZipEntry("assets/padding.dat"))
+                                    val chunk = ByteArray(1024 * 1024)
+                                    var remaining = paddingNeeded
+                                    while (remaining > 0) {
+                                        val toWrite = minOf(remaining, chunk.size.toLong()).toInt()
+                                        zout.write(chunk, 0, toWrite)
+                                        remaining -= toWrite
+                                    }
+                                    zout.closeEntry()
+                                }
                             }
+                        } else {
+                            // Target size is smaller than patched APK, save original
+                            FileOutputStream(unsigned).use { it.write(patched) }
                         }
+                    } else {
+                        FileOutputStream(unsigned).use { it.write(patched) }
                     }
 
                     log("[3/4] Signing…")
