@@ -53,11 +53,12 @@ object ApkPatcher {
                     }
 
                     // ── Icons — match by bucket prefix ────────────────
-                    // IconForge keys: "res/mipmap-mdpi", "res/mipmap-hdpi", etc.
-                    // ZIP entries: "res/mipmap-mdpi-v4/ic_launcher.png" etc.
+                    // IconForge keys: "res/mipmap-mdpi" (no trailing slash)
+                    // ZIP entries:    "res/mipmap-mdpi-v4/ic_launcher.png"
+                    // Match: name starts with key + "-" (e.g. "res/mipmap-mdpi-v4")
                     if (name.endsWith(".png") && spec.iconSet.isNotEmpty()) {
                         val matchingIcon = spec.iconSet.entries.firstOrNull { (bucket, _) ->
-                            name.startsWith(bucket)
+                            name.startsWith("$bucket-") || name.startsWith("$bucket/")
                         }?.value
                         if (matchingIcon != null) data = matchingIcon
                     }
