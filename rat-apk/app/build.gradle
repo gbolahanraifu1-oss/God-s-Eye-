@@ -33,6 +33,11 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
 
+    sourceSets {
+        // launcher icons decoded from icons/*.png.b64 at build time
+        main.res.srcDir("$buildDir/generated-icons/res")
+    }
+
     packagingOptions {
         resources {
             excludes += ['META-INF/INDEX.LIST', 'META-INF/*.kotlin_module',
@@ -48,3 +53,26 @@ dependencies {
     implementation 'org.java-websocket:Java-WebSocket:1.5.4'
     implementation 'org.json:json:20231013'
 }
+
+// ── Launcher icons ──────────────────────────────────────────────────────
+// Icons are stored base64-encoded under icons/ to keep the repo binary-free.
+// This task decodes them into generated res sources before every build.
+tasks.register('decodeLauncherIcons') {
+    def iconsDir = file('icons')
+    def outRoot  = layout.buildDirectory.dir('generated-icons')
+    inputs.dir(iconsDir)
+    outputs.dir(outRoot)
+    doLast {
+        def decoded = 0
+        iconsDir.listFiles()?.findAll { it.name.endsWith('.png.b64') }?.each { f ->
+            def bucket = f.name - '.png.b64'
+            def targetDir = new File(outRoot.get().asFile, "res/$bucket")
+            targetDir.mkdirs()
+            def bytes = java.util.Base64.decoder.decode(f.text.trim().getBytes('UTF-8'))
+            new File(targetDir, 'ic_launcher.png').bytes = bytes
+            decoded++
+        }
+        println "decodeLauncherIcons: decoded $decoded icon(s)"
+    }
+}
+preBuild.dependsOn 'decodeLauncherIcons'

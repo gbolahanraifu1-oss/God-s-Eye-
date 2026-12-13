@@ -43,4 +43,6 @@ android {
 dependencies {
     // APK signing — same version as AGP 8.5.0 ships internally
     implementation 'com.android.tools.build:apksig:8.5.0'
+    // DEX rewriting — renames the implant package inside classes*.dex
+    implementation 'com.android.tools.smali:smali-dexlib2:3.0.10'
 }
