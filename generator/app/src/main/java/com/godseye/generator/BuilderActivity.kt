@@ -700,55 +700,25 @@ class BuilderActivity : Activity() {
                         scheme          = "ws",
                         iconSet         = iconSet,
                         versionName     = version,
-                        versionCode     = 1
+                        versionCode     = 1,
+                        padToBytes      = sizeMb * 1024L * 1024L
                     )
 
                 log("[2/4] Patching  name=$appName  pkg=$pkg")
-                val patched = ApkPatcher.patch(base, spec, cacheDir)
-                log("      ${patched.size / 1024} KB")
-
-                val unsigned = File(cacheDir, "unsigned_${System.currentTimeMillis()}.apk")
-                unsigned.writeBytes(patched)
-
-                // ── Size padding — stream 1MB chunks, never allocate full array ──
-                if (sizeMb > 0) {
-                    val targetBytes = sizeMb * 1024L * 1024L
-                    val current = unsigned.length()
-                    if (current < targetBytes) {
-                        log("[PAD] Padding to ${sizeMb}MB…")
-                        val chunk = ByteArray(1024 * 1024) // 1MB at a time
-                        java.io.RandomAccessFile(unsigned, "rw").use { raf ->
-                            raf.seek(current)
-                            var written = 0L
-                            val needed = targetBytes - current
-                            var state = System.nanoTime() or 1L
-                            while (written < needed) {
-                                state = state xor (state shl 13)
-                                state = state xor (state ushr 7)
-                                state = state xor (state shl 17)
-                                for (i in chunk.indices) chunk[i] = (state ushr (i % 8 * 8) and 0xFF).toByte()
-                                val toWrite = minOf(chunk.size.toLong(), needed - written).toInt()
-                                raf.write(chunk, 0, toWrite)
-                                written += toWrite
-                            }
-                        }
-                        log("      Done: ${unsigned.length() / 1024 / 1024}MB")
-                    }
-                }
+                val unsigned = ApkPatcher.patch(base, spec, cacheDir)
+                log("      ${unsigned.length() / 1024} KB")
 
                 log("[3/4] Signing…")
                 val signed = File(cacheDir, "signed_${System.currentTimeMillis()}.apk")
                 val ok = try { Signer.sign(this, unsigned, signed) } catch (_: Throwable) { false }
-                val finalApk = if (ok && signed.exists() && signed.length() > 0) {
-                    log("      Signed: ${signed.length() / 1024} KB")
-                    signed
-                } else {
-                    log("      Sign skipped — unsigned")
-                    unsigned
+                if (!ok || !signed.exists() || signed.length() == 0L) {
+                    throw IllegalStateException("signing failed — debug.keystore missing from generator assets?")
                 }
+                log("      Signed: ${signed.length() / 1024} KB")
+                val finalApk = signed
 
                 log("[4/4] Saving…")
-                val outName = "$appName.apk"
+                val outName = appName.replace(Regex("[^A-Za-z0-9 ._-]"), "_") + ".apk"
                 val dl = File(
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                     outName
