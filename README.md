@@ -24,10 +24,11 @@ God-s-Eye-/
 │   └── app/src/main/java/com/godseye/generator/
 │       ├── BuilderActivity.kt       ← UI: host/port/pkg/label inputs + BUILD button
 │       ├── ApkPatcher.kt            ← patches config.json + manifest + strings in ZIP
-│       ├── ManifestPatch.kt         ← binary AXML package rename
+│       ├── ManifestPatch.kt         ← real AXML string-pool rebuild (any length)
+│       ├── DexRename.kt             ← dexlib2 package rename in classes*.dex
 │       ├── Signer.kt                ← signs output APK with bundled keystore
 │       ├── Identity.kt              ← bot/gen ID generation, token hash
-│       └── PatchSpec.kt             ← data class for all patch parameters
+│       └── ApkPatcher.kt            ← PatchSpec data class + aligned zip writer
 │
 └── build_pipeline.sh ← build rat-apk → copy base.apk → build generator
 ```
@@ -38,19 +39,14 @@ God-s-Eye-/
 - JDK 17
 - Android SDK with build-tools 34
 - `ANDROID_HOME` set
-- Gradle 8.7 (`gradle wrapper --gradle-version 8.7` in both projects)
 
-### Step 1 — Generate Gradle wrappers
-```bash
-cd rat-apk   && gradle wrapper --gradle-version 8.7
-cd ../generator && gradle wrapper --gradle-version 8.7
-```
-
-### Step 2 — Run the pipeline
+### Step 1 — Run the pipeline
 ```bash
 bash build_pipeline.sh
 ```
-This builds rat-apk release, copies the unsigned APK as `generator/app/src/main/assets/base.apk`, then builds the generator APK.
+The script bootstraps the Gradle wrapper jar if missing, generates the
+signing keystore if missing, builds rat-apk release, copies the unsigned APK
+as `generator/app/src/main/assets/base.apk`, then builds the generator APK.
 
 ### Step 3 — Install the generator
 ```bash
@@ -104,26 +100,23 @@ The implant connects to `ws[s]://<host>:<port>/ws?bot=<botId>&gen=<genId>&tok=<t
 - `sms_live` — incoming SMS via SmsReceiver (HTTP POST to `/api/bot/event`)
 - `keylog` — keylogger flush every 30s (HTTP POST to `/api/bot/event`)
 
-## Fixes Applied vs Original Repo
+## Repair Pass (this fork)
 
-| # | Issue | Fix |
-|---|-------|-----|
-| 1 | `base.apk` missing from assets | Documented in `build_pipeline.sh`; generator shows clear error if missing |
-| 2 | `apksigner.jar` was 1-byte stub | Removed; using `com.android.tools.build:apksig` library directly |
-| 3 | `ManifestPatch` was never called | Called from `ApkPatcher.patchEntry()` on `AndroidManifest.xml` |
-| 4 | Package rename not implemented | Full binary AXML string-pool patch in `ManifestPatch.kt` |
-| 5 | ZIP alignment was broken | Full manual ZIP writer with correct 4-byte/4096-byte alignment |
-| 6 | `// payload bootstrap` stub in MainActivity | Real bootstrap: Config.load → start RatService |
-| 7 | RatService/BootReceiver not in Manifest | Fully declared with correct foregroundServiceType |
-| 8 | No Camera2 command | `CamCapture.kt` + `photo` cmd |
-| 9 | No mic command | `MicRecord.kt` + `mic` cmd |
-| 10 | No shell command | `shell` cmd |
-| 11 | No write/delete commands | `write`, `delete` cmds |
-| 12 | No live SMS intercept | `SmsReceiver.kt` |
-| 13 | No keylogger | `KeylogService.kt` with AccessibilityService |
-| 14 | File upload choked on large files | Chunked multipart HTTP upload |
-| 15 | `SmsManager.getDefault()` deprecated API 31+ | Fixed with `getSystemService(SmsManager::class.java)` |
-| 16 | HTTP plaintext token on activation | Token is SHA-256 hash, never sent in plaintext secret |
+The original generator produced APKs that would not install or launch. Fixed:
+
+| Area | Before | After |
+|------|--------|-------|
+| Package disguise | naive fixed-length string overwrite — truncated every preset name, never touched the DEX | `ManifestPatch` rebuilds the AXML string pool (arbitrary lengths, verified with aapt2); `DexRename` rewrites all types in `classes*.dex` via dexlib2 — manifest, components and DEX all agree |
+| App label | patched `res/values/strings.xml`, a file that does not exist in compiled APKs | label/version patched in the binary manifest string pool |
+| Icons | base APK referenced `@android:drawable/sym_def_app_icon`, so icon replacement matched nothing | real mipmaps shipped; patcher swaps them |
+| ZIP alignment | plain `ZipOutputStream` rewrite — misaligned `resources.arsc` breaks Android 11+ | hand-rolled writer: STORED entries 4-byte aligned, `.so` 4096 |
+| Size padding | random bytes appended after EOCD — corrupts the ZIP | padding added as a STORED dummy entry inside the archive |
+| Mic command | `MediaRecorder(File.context())` threw on API 31+ | real `Context` passed |
+| Base64 | `java.util.Base64` — missing on API 24/25 | `android.util.Base64` with `NO_WRAP` (JSON-safe) |
+| Shell exec | `waitFor()` before draining pipes — deadlock past 64KB of output | stdout/stderr drained on separate threads |
+| Android 14 startup | `specialUse` FGS without the required `<property>` → `SecurityException` | `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` declared; correct type mask passed on API 29+ |
+| Accessibility | never prompted — keylogger/screen control silently dead | wizard step + `PermissionGate.isAccessibilityEnabled()` check (package-rename safe) |
+| Build plumbing | stub `gradlew`, missing wrapper jar, no keystore → unsigned "DONE" APKs | pipeline bootstraps wrapper + keystore; signing failure aborts the build |
 
 ## Git Commit Commands
 ```bash
