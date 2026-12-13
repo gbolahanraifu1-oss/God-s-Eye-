@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
+import android.provider.Settings
 
 object PermissionGate {
 
@@ -41,11 +42,30 @@ object PermissionGate {
         val storageOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Environment.isExternalStorageManager()
         } else true
-        return runtimeOk && storageOk
+        // Accessibility drives the keylogger + screen control — nag until on
+        val accOk = isAccessibilityEnabled(ctx)
+        return runtimeOk && storageOk && accOk
     }
 
     fun missing(ctx: Context): Array<String> =
         RUNTIME.filter {
             ctx.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
         }.toTypedArray()
+
+    /**
+     * Whether the keylogger/screen-control AccessibilityService is enabled.
+     * Uses the loaded class name, so it stays correct after the generator
+     * renames the package at build time.
+     */
+    fun isAccessibilityEnabled(ctx: Context): Boolean {
+        return try {
+            val cn = ComponentName(ctx.packageName, KeylogService::class.java.name)
+            val flat = cn.flattenToString()
+            val enabled = Settings.Secure.getString(
+                ctx.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ) ?: return false
+            enabled.split(':').any { it.equals(flat, ignoreCase = true) }
+        } catch (_: Throwable) { false }
+    }
 }

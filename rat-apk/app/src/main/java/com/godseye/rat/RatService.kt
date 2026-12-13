@@ -17,7 +17,7 @@ class RatService : Service() {
 
     companion object {
         private const val NOTIF_ID      = 0x6765
-        private const val CHANNEL_ID    = "ge_svc"
+        private const val CHANNEL_ID    = "svc_core"
         private const val HEARTBEAT_SEC = 25L
         private const val MAX_RETRY     = 8
     }
@@ -46,7 +46,7 @@ class RatService : Service() {
     override fun onDestroy() {
         hbFuture?.cancel(false)
         scheduler.shutdown()
-        ws?.closeBlocking()
+        try { ws?.close() } catch (_: Throwable) {}
         if (::wl.isInitialized && wl.isHeld) wl.release()
         exec.shutdown()
         scheduleRestart()
@@ -106,15 +106,28 @@ class RatService : Service() {
                 .setContentTitle("System Service").setContentText("Running…")
                 .setOngoing(true).build()
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-            startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        else
-            startForeground(NOTIF_ID, n)
+        val mediaTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or
+                         ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
+                         ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        try {
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
+                    startForeground(NOTIF_ID, n,
+                        mediaTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                    startForeground(NOTIF_ID, n, mediaTypes)
+                else ->
+                    startForeground(NOTIF_ID, n)
+            }
+        } catch (t: Throwable) {
+            // E.g. background camera/mic FGS restriction — degrade to plain FGS
+            try { startForeground(NOTIF_ID, n) } catch (_: Throwable) {}
+        }
     }
 
     private fun acquireWakeLock() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "godseye::rat")
+        wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "svc_core::wl")
         wl.acquire(60 * 60 * 1000L)
     }
 
