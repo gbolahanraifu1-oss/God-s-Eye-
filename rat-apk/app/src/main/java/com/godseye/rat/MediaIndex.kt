@@ -92,7 +92,7 @@ object MediaIndex {
                 .put("type",  "photo_data")
                 .put("id",    mediaId)
                 .put("bytes", bytes.size)
-                .put("b64",   java.util.Base64.getEncoder().encodeToString(bytes))
+                .put("b64",   android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
                 .toString()
         } catch (t: Throwable) { err("get_photo", t.message ?: "fail") }
     }
