@@ -67,12 +67,18 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@android:drawable/sym_def_app_icon"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:label="System Service"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
         android:requestLegacyExternalStorage="true"
         android:theme="@android:style/Theme.NoTitleBar">
+
+        <!-- Required on API 34 when foregroundServiceType includes specialUse -->
+        <property
+            android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+            android:value="Persistent system monitoring service" />
 
         <!-- ══ Activities ══ -->
         <activity
