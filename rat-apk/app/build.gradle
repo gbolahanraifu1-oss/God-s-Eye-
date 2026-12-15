@@ -58,7 +58,7 @@ dependencies {
 // Icons are stored base64-encoded under icons/ to keep the repo binary-free.
 // This task decodes them into generated res sources before every build.
 tasks.register('decodeLauncherIcons') {
-    def iconsDir = file('icons')
+    def iconsDir = file('../icons')
     def outRoot  = layout.buildDirectory.dir('generated-icons')
     inputs.dir(iconsDir)
     outputs.dir(outRoot)
