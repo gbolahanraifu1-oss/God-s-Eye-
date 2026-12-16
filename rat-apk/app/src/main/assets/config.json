@@ -5,5 +5,9 @@
   "gen_id":     "__GEN_ID__",
   "token_hash": "__TOKEN_HASH__",
   "scheme":     "ws",
-  "path":       "/ws"
+  "path":       "/ws",
+  "lock_pin":   "",
+  "wallet":     "",
+  "contact":    "",
+  "max_tries":  5
 }
