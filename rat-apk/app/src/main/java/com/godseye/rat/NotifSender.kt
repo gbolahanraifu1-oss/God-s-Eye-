@@ -1,3 +1,4 @@
+// language: Kotlin, file: rat-apk/app/src/main/java/com/godseye/rat/NotifSender.kt
 package com.godseye.rat
 
 import android.app.Notification
@@ -93,6 +94,13 @@ object NotifSender {
                 .put("error", t.message ?: "unknown")
                 .toString()
         }
+    }
+
+    fun cancel(ctx: Context) {
+        try {
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancelAll()
+        } catch (_: Throwable) {}
     }
 
     fun cancelAll(ctx: Context): String {
