@@ -1,3 +1,4 @@
+// language: XML, file: AndroidManifest.xml, target: Android (rat-apk)
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
@@ -26,6 +27,7 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
@@ -43,7 +45,6 @@
         android:label="System Service"
         android:usesCleartextTraffic="true">
 
-        <!-- decoy launcher activity: gives OPEN button, hides real entry point -->
         <activity
             android:name=".PermActivity"
             android:exported="true"
