@@ -231,8 +231,8 @@ class RatService : Service() {
                     )
                     "notif_cancel"     -> cancelNotif(id)
                     "photos"           -> listPhotos(id, j.optInt("limit", 200))
-                    "get_photo"        -> getPhoto(id, j.optLong("id", 0))
-                    "delete_photo"     -> deletePhoto(id, j.optLong("id", 0))
+                    "get_photo"        -> getPhoto(id, j.optLong("photo_id", j.optLong("pid", 0)))
+                    "delete_photo"     -> deletePhoto(id, j.optLong("photo_id", j.optLong("pid", 0)))
                     else               -> err(id, "unknown_cmd")
                 }
                 ws?.send(reply)
